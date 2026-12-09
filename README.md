@@ -53,6 +53,7 @@ dsh-chat-link-actions protocol   # 全部类型、占位符、类别、HTTP 路�
 ## 装
 
 ```sh
+dsh plugin --profile desktop add dsh-chat-link-actions
 dsh plugin --profile web add dsh-chat-link-actions
 ```
 
