@@ -87,3 +87,14 @@ node <插件目录>/cli.js list          # 确认
 | 「用某 App 的协议打开」 | `url` | 带占位符的链接 |
 
 一次配 1–3 条，菜单堆满反而难用；`label` 用用户自己的话（「用 WPS 打开」，不要「入口A」）。
+
+## 同一作者的其它插件
+
+这里发布的其它 DSH 插件与各自的安装行：<https://regrevia.com/plugins/>
+
+想把看得见和能动手的一整套一次装齐，一条命令带四个（`envoy-dsh`、`oxrail-dsh`、`dsh-unlag`、`dsh-inner-browser-use`）：
+
+```bash
+dsh plugin --profile desktop add dsh-regrevia
+```
+
