@@ -88,6 +88,10 @@ node <插件目录>/cli.js list          # 确认
 
 一次配 1–3 条，菜单堆满反而难用；`label` 用用户自己的话（「用 WPS 打开」，不要「入口A」）。
 
+## 收录声明
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 ## 同一作者的其它插件
 
 这里发布的其它 DSH 插件与各自的安装行：<https://regrevia.com/plugins/>
