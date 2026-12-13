@@ -65,7 +65,9 @@ export function requireAbsolute(path, platform = process.platform, home = homedi
   }
   const expanded = expandHome(path, home)
   if (!isAbsoluteFor(expanded, platform)) throw new Error('absolute path required')
-  return expanded
+  /* Windows 上先收成一种拼法：`/D:/x` 这种带前置分隔符的形状也绝对，但 stat 和
+     explorer 都不认，交给下游之前必须变成 `D:\x`。 */
+  return platform === 'win32' ? normalizeWindowsPath(expanded) : expanded
 }
 
 /**
@@ -97,7 +99,10 @@ function directoryOf(path, platform = process.platform) {
  * `\\?\` prefix keeps its leading pair.
  */
 export function normalizeWindowsPath(path) {
-  const slashed = trimTrailingSeparators(path, 'win32').replace(/\//g, '\\')
+  /* 宿主把 Windows 路径拼进 POSIX 形状的 URL 时会多一个前置分隔符（`/D:/x`），
+     这里先剥掉它，`//server/share` 这种 UNC 对保留不动。 */
+  const stripped = /^[/\\]+[A-Za-z]:([/\\]|$)/u.test(path) ? path.replace(/^[/\\]+/u, '') : path
+  const slashed = trimTrailingSeparators(stripped, 'win32').replace(/\//g, '\\')
   let prefix = ''
   let rest = slashed
   if (rest.startsWith('\\\\?\\')) {
@@ -1090,6 +1095,26 @@ export async function saveCustomActions(file, actions) {
 /** 对外协议：数据在 protocol.json，这份代码只是把它读出来（也省得界面文案检查器把它当界面）。 */
 export const ACTION_PROTOCOL = JSON.parse(readFileSync(new URL('./protocol.json', import.meta.url), 'utf8'))
 
+/**
+ * Whether one request comes from the page this route serves.
+ *
+ * Only used when the connection service exposes no admission call at all: the
+ * plugin must not turn its own route into a cross-site trigger just because a
+ * core renamed a method. A browser POST always carries both headers, so a
+ * request missing either is not the Web GUI talking and is refused.
+ */
+export function sameOriginRequest(req) {
+  const origin = req?.headers?.origin
+  const host = req?.headers?.host
+  if (typeof origin !== 'string' || typeof host !== 'string') return false
+  if (origin === '' || host === '') return false
+  try {
+    return new URL(origin).host === host
+  } catch {
+    return false
+  }
+}
+
 export function optionalMember(ctx, name) {
   try {
     const direct = ctx[name]
@@ -1147,13 +1172,40 @@ export function apply(ctx) {
       }
     }
   })
-  const fence = (req) => ctx.connection.requestRejection(req) === undefined
+  /* 连接级围栏：0.2.2 及更早的 Connection 暴露 requestRejection，0.2.3 起换成
+     admit() 返回 {rejection}，两者都是"返回丑拒码/undefined"的同一套语义。
+     新版还要求请求带凭据，所以未放行的请求必须回退到路由自身的 gate，不能一律放行。 */
+  const fence = (req) => {
+    const connection = optionalMember(ctx, 'connection')
+    if (connection === undefined || connection === null) return false
+    try {
+      const legacy = connection.requestRejection
+      if (typeof legacy === 'function') return legacy.call(connection, req) === undefined
+      const admit = connection.admit
+      if (typeof admit === 'function') return !('rejection' in (admit.call(connection, req) ?? {}))
+    } catch (ignored) {
+      /* 围栏自身出错按拒绝处理：宁可 403，也不把路由裸露给未鉴权调用 */
+      return false
+    }
+    /* 两个成员都没有：退回本地同源判断，功能继续可用，跨站照样挡住。 */
+    return sameOriginRequest(req)
+  }
+
   const warn = (message) => {
     try {
       const logger = optionalMember(ctx, 'logger')
       logger?.warn?.(message)
     } catch (ignored) {
       /* logging must never take the plugin down */
+    }
+  }
+
+  /* 认不出鉴权模型时启动即报一声，免得只在日志里看见成片 403。 */
+  {
+    const connection = optionalMember(ctx, 'connection')
+    const known = typeof connection?.requestRejection === 'function' || typeof connection?.admit === 'function'
+    if (!known) {
+      warn('chat-link-actions: this core exposes no connection fence, falling back to a local same-origin check')
     }
   }
   /** Test seam: a context may replace the process launcher with a recorder. */

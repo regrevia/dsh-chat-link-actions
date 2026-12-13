@@ -28,6 +28,8 @@ import {
   extendedWindowsPath,
   openDirectoryCommand,
   openerCommand,
+  normalizeWindowsPath,
+  sameOriginRequest,
   optionalMember,
   probePath,
   requireAbsolute,
@@ -48,7 +50,7 @@ function contextWith(options = {}) {
         return () => {}
       },
     },
-    connection: {
+    connection: options.connection ?? {
       requestRejection(req) {
         return req.headers.origin === 'https://evil.example' ? new Error('cross-origin') : undefined
       },
@@ -98,7 +100,7 @@ function revealRequest(path, method = 'POST') {
   return {
     method,
     url: `/chat-link-actions?action=reveal&path=${encodeURIComponent(path)}`,
-    headers: { origin: 'http://127.0.0.1:49224' },
+    headers: { origin: 'http://127.0.0.1:49224', host: '127.0.0.1:49224' },
   }
 }
 
@@ -438,4 +440,64 @@ test('~ 路径：reveal 前展开成真实 home，分隔符跟随 home', () => {
   assert.equal(requireAbsolute('C:\\a\\b.md', 'win32', 'C:\\Users\\example'), 'C:\\a\\b.md')
   assert.throws(() => requireAbsolute('~someone/a.md', 'linux', '/home/example'), /absolute path required/)
   assert.throws(() => requireAbsolute('a/b.md', 'linux', '/home/example'), /absolute path required/)
+})
+
+test('Windows：宿主拼进 URL 的前置分隔符被剥掉，UNC 与盘符各自还原', () => {
+  /* DSH 0.2.3 起 Windows 工作区路径会带成 `/D:/…`：绝对，但 stat 与 explorer 都不认。 */
+  assert.equal(normalizeWindowsPath('/D:/ws/a.png'), 'D:\\ws\\a.png')
+  assert.equal(normalizeWindowsPath('\\D:\\ws\\a.png'), 'D:\\ws\\a.png')
+  assert.equal(normalizeWindowsPath('D:/ws/a.png'), 'D:\\ws\\a.png')
+  /* UNC 的两个前导反斜杠是路径的一部分，不能被当成多余分隔符剥掉。 */
+  assert.equal(normalizeWindowsPath('//server/share/x.png'), '\\\\server\\share\\x.png')
+  /* 已经收好的形状再收一次不变。 */
+  assert.equal(normalizeWindowsPath('C:\\Users\\a'), 'C:\\Users\\a')
+})
+
+test('Windows：reveal 收到的 `/D:/…` 在交给 stat 之前就变成 `D:\\…`', () => {
+  assert.equal(requireAbsolute('/D:/ws/a.png', 'win32', 'C:\\Users\\example'), 'D:\\ws\\a.png')
+  assert.equal(requireAbsolute('D:/ws/a.png', 'win32', 'C:\\Users\\example'), 'D:\\ws\\a.png')
+  /* 其它平台不动这条路径：POSIX 上 `/D:/x` 就是一个叫 `D:` 的目录。 */
+  assert.equal(requireAbsolute('/D:/ws/a.png', 'linux', '/home/example'), '/D:/ws/a.png')
+})
+
+test('连接围栏：新老 Connection 都认，两个都没有时退回同源判断', async () => {
+  /* 0.2.3 起 Connection 只有 admit()，requestRejection 已移除：不能照旧调用。 */
+  const modern = contextWith({
+    connection: {
+      admit(req) {
+        return req.headers.origin === 'https://evil.example' ? { rejection: 403 } : { peer: { id: 'p' } }
+      },
+    },
+  })
+  apply(modern.ctx)
+  const crossed = fakeResponse()
+  await modern.routes[0].handler({ ...revealRequest('/a/b.md'), headers: { origin: 'https://evil.example' } }, crossed)
+  assert.equal(crossed.state.status, 403)
+  assert.match(modern.warnings[0] ?? '', /rejected by the connection fence/u)
+
+  /* 同站请求放行：围栏不拦，交给后面的 stat 判存在性（这里路径不存在，所以是 404）。 */
+  const allowed = fakeResponse()
+  await modern.routes[0].handler(revealRequest('/no/such/file.md'), allowed)
+  assert.equal(allowed.state.status, 404)
+
+  /* 两种成员都没有：退回本地同源判断，并在挂载时报一声。 */
+  const unknown = contextWith({ connection: {} })
+  apply(unknown.ctx)
+  /* 跨站仍拒。 */
+  const blocked = fakeResponse()
+  await unknown.routes[0].handler({ ...revealRequest('/a/b.md'), headers: { origin: 'https://evil.example', host: '127.0.0.1:49224' } }, blocked)
+  assert.equal(blocked.state.status, 403)
+  /* 页面自己按的请求照旧能用：同源 + host 齐全，越过后面的 stat 判存在性。 */
+  const sameSite = fakeResponse()
+  await unknown.routes[0].handler(revealRequest('/no/such/file.md'), sameSite)
+  assert.equal(sameSite.state.status, 404)
+  assert.equal(unknown.warnings[0].startsWith('chat-link-actions: this core exposes no connection fence'), true)
+})
+
+test('同源判断：缺头、异源、伪造 host 一律不放行', () => {
+  assert.equal(sameOriginRequest(revealRequest('/a/b.md')), true)
+  assert.equal(sameOriginRequest({ headers: {} }), false)
+  assert.equal(sameOriginRequest({ headers: { origin: 'http://127.0.0.1:49224' } }), false)
+  assert.equal(sameOriginRequest({ headers: { origin: 'null', host: '127.0.0.1:49224' } }), false)
+  assert.equal(sameOriginRequest({ headers: { origin: 'http://127.0.0.1:1', host: '127.0.0.1:49224' } }), false)
 })
