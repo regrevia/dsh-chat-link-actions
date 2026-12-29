@@ -501,3 +501,16 @@ test('同源判断：缺头、异源、伪造 host 一律不放行', () => {
   assert.equal(sameOriginRequest({ headers: { origin: 'null', host: '127.0.0.1:49224' } }), false)
   assert.equal(sameOriginRequest({ headers: { origin: 'http://127.0.0.1:1', host: '127.0.0.1:49224' } }), false)
 })
+
+test('宿主已认证的连接不重复准入，失效或不完整的连接仍拒绝', async () => {
+  const modern = contextWith({ connection: { admit() { throw new Error('重复准入') } } })
+  apply(modern.ctx)
+  const live = new AbortController()
+  const closed = new AbortController()
+  closed.abort()
+  for (const peer of [live, closed, {}, null, undefined]) {
+    const res = fakeResponse()
+    await modern.routes[0].handler(revealRequest('/no/such/file.md'), res, peer)
+    assert.equal(res.state.status, peer === live ? 404 : 403)
+  }
+})

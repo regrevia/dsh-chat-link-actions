@@ -1175,12 +1175,14 @@ export function apply(ctx) {
   /* 连接级围栏：0.2.2 及更早的 Connection 暴露 requestRejection，0.2.3 起换成
      admit() 返回 {rejection}，两者都是"返回丑拒码/undefined"的同一套语义。
      新版还要求请求带凭据，所以未放行的请求必须回退到路由自身的 gate，不能一律放行。 */
-  const fence = (req) => {
+  const fence = (req, peer) => {
     const connection = optionalMember(ctx, 'connection')
     if (connection === undefined || connection === null) return false
     try {
       const legacy = connection.requestRejection
       if (typeof legacy === 'function') return legacy.call(connection, req) === undefined
+      /* 新宿主已在分派路由前做过准入检查。 */
+      if (peer !== undefined) return peer?.signal?.aborted === false
       const admit = connection.admit
       if (typeof admit === 'function') return !('rejection' in (admit.call(connection, req) ?? {}))
     } catch (ignored) {
@@ -1228,9 +1230,9 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/chat-link-actions',
-    handler: async (req, res) => {
+    handler: async (req, res, peer) => {
       const described = `${req.method ?? '?'} ${String(req.url ?? '/')}`
-      if (!fence(req)) {
+      if (!fence(req, peer)) {
         trace(`fence-refused ${described}`)
         warn('chat-link-actions: reveal request rejected by the connection fence')
         return reply(res, 403, { ok: false, error: 'forbidden' })
